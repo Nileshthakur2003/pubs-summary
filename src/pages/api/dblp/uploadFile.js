@@ -1,64 +1,60 @@
-import multer from "multer";
-import nextConnect from "next-connect";
+import fs from "fs";
 import path from "path";
+import multer from "multer";
+import { createRouter } from "next-connect";
 
-// Configure multer for file uploads
+const uploadDir = path.join(process.cwd(), "public", "uploads");
+const ALLOWED_EXTENSIONS = new Set([".xlsx", ".xls", ".csv", ".bib", ".bibtex", ".txt", ".json"]);
+
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => {
-      // Set the directory where files will be stored
-      cb(null, "./public/uploads"); // Save files in the "public/uploads" folder
+      fs.mkdirSync(uploadDir, { recursive: true });
+      cb(null, uploadDir);
     },
     filename: (req, file, cb) => {
-      // Set the filename to be the original name with a timestamp
-      const timestamp = Date.now();
-      cb(null, `${timestamp}-${file.originalname}`);
+      const safeOriginal = path.basename(file.originalname).replace(/[^a-zA-Z0-9._-]/g, "_");
+      cb(null, `${Date.now()}-${safeOriginal}`);
     },
   }),
   fileFilter: (req, file, cb) => {
-    // Optional: Validate file type
-    const allowedTypes = ["application/pdf", "text/plain", "application/json"];
-    if (!allowedTypes.includes(file.mimetype)) {
-      return cb(new Error("Only PDF, TXT, or JSON files are allowed"));
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      return cb(new Error("Only .bib, .xlsx, .xls, .csv, .txt, or .json files are allowed."));
     }
     cb(null, true);
   },
   limits: {
-    fileSize: 5 * 1024 * 1024, // Limit file size to 5MB
+    fileSize: 10 * 1024 * 1024,
   },
 });
 
-// Initialize next-connect middleware
-const apiRoute = nextConnect({
+const router = createRouter();
+
+router.use(upload.single("file"));
+
+router.post((req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: "No file uploaded" });
+  }
+  return res.status(200).json({
+    message: "File uploaded successfully",
+    file: {
+      filename: req.file.filename,
+      path: `/uploads/${req.file.filename}`,
+    },
+  });
+});
+
+export default router.handler({
   onError(error, req, res) {
-    res.status(500).json({ error: `Something went wrong: ${error.message}` });
+    res.status(400).json({ error: error.message || "File upload failed" });
   },
   onNoMatch(req, res) {
     res.status(405).json({ error: `Method '${req.method}' Not Allowed` });
   },
 });
 
-apiRoute.use(upload.single("file")); // Use multer middleware to handle a single file
-
-// POST handler to upload files
-apiRoute.post((req, res) => {
-  if (req.file) {
-    // File successfully uploaded
-    res.status(200).json({
-      message: "File uploaded successfully",
-      file: {
-        filename: req.file.filename,
-        path: `/uploads/${req.file.filename}`,
-      },
-    });
-  } else {
-    res.status(400).json({ error: "No file uploaded" });
-  }
-});
-
-export default apiRoute;
-
-// Prevent Next.js default body parser from interfering with multer
 export const config = {
   api: {
     bodyParser: false,

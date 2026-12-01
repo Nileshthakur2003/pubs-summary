@@ -1,86 +1,113 @@
-// Import Axios for HTTP requests
-import axios from "axios";
+import { fetchPublicationsMultiSource } from "@/lib/scholarlyApi";
 
-// Define and export the function properly
-const fetchPublicationsByPid = async (req, res) => {
-  try {
-    // Extract 'pid' from the request body
-   // const { pid } = req.body;
+const SAFE_PID_REGEX = /^[a-zA-Z0-9/:._\s-]+$/;
 
-    // Extract other parameters from the request query
-    const { pid , query, format = "json", start = 0, limit = 30 } = req.query;
+export default async function fetchPublicationsByPid(req, res) {
+  if (req.method !== "GET") {
+    return res.status(405).json({ error: `Method '${req.method}' not allowed.` });
+  }
 
-    // Validate the 'pid' parameter
-    if (!pid) {
-      return res.status(400).json({ error: "The 'pid' parameter is required." });
-    }
+  const pid = String(req.query.pid || "").trim();
+  const query = String(req.query.query || "").trim();
+  const provider = String(req.query.provider || "auto").trim();
+  const sources = req.query.sources ? String(req.query.sources) : "";
+  const stream = req.query.stream === "1" || req.query.stream === "true";
 
-    // Validate the 'query' parameter
-    if (!query) {
-      return res.status(400).json({ error: "The 'query' parameter is required." });
-    }
+  if (!pid && !query) {
+    return res.status(400).json({ error: "Either 'pid' or 'query' parameter is required." });
+  }
 
-    // Construct the DBLP API URL for publication search
-    const apiUrl = `https://dblp.org/search/publ/api?query=${encodeURIComponent(
-      query
-    )}&format=${format}&h=${limit}&f=${start}`;
+  if (pid && !SAFE_PID_REGEX.test(pid)) {
+    return res.status(400).json({ error: "Invalid author 'pid' format." });
+  }
 
-    console.log(apiUrl)
-    // Make a GET request to the DBLP API
-    const response = await axios.get(apiUrl);
+  if (stream) {
+    res.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
 
-    // Extract data from the API response
-    const publications = response?.data?.result?.hits?.hit;
-    console.log(response.data.result);
-
-    // Check if publications exist in the response
-    if (!publications || publications.length === 0) {
-      return res
-        .status(404)
-        .json({ message: "No publications found for the given query." });
-    }
-
-    // Filter publications that include the provided 'pid' in the authors array
-    const filteredPublications = publications.filter((pub) => {
-      const authors = pub?.info?.authors?.author;
-      if (Array.isArray(authors)) {
-        // Check if any author's '@pid' matches the provided 'pid'
-        return authors.some((author) => author["@pid"] === pid);
-      } else if (typeof authors === "object") {
-        // Handle case where a single author object is provided instead of an array
-        return authors["@pid"] === pid;
+    const writeLine = (obj) => {
+      if (!res.writableEnded) {
+        res.write(`${JSON.stringify(obj)}\n`);
       }
-      return false;
+    };
+
+    try {
+      const data = await fetchPublicationsMultiSource({
+        pid,
+        query,
+        provider,
+        sources,
+        onProgress: (event) => writeLine(event),
+      });
+
+      const payload =
+        !data.results || data.results.length === 0
+          ? {
+              status: "NODATA",
+              provider: data.provider,
+              sources: data.sources,
+              sourceStatuses: data.sourceStatuses,
+              rawCount: 0,
+              totalCount: 0,
+              message: "No publications found across the selected sources.",
+              results: [],
+            }
+          : {
+              provider: data.provider,
+              sources: data.sources,
+              sourceStatuses: data.sourceStatuses,
+              rawCount: data.rawCount,
+              totalCount: data.totalCount,
+              results: data.results,
+            };
+
+      writeLine({ type: "done", percent: 100, data: payload });
+      return res.end();
+    } catch (error) {
+      console.error("Error streaming publications:", error.message);
+      writeLine({
+        type: "error",
+        error: "An error occurred while fetching publications. Please try again.",
+      });
+      return res.end();
+    }
+  }
+
+  try {
+    const data = await fetchPublicationsMultiSource({
+      pid,
+      query,
+      provider,
+      sources,
     });
 
-    // Check if filtered publications exist
-    if (!filteredPublications || filteredPublications.length === 0) {
-      return res
-        .status(200)
-        .json({status:"NODATA", message: "No publications found for the given 'pid'." });
+    if (!data.results || data.results.length === 0) {
+      return res.status(200).json({
+        status: "NODATA",
+        provider: data.provider,
+        sources: data.sources,
+        sourceStatuses: data.sourceStatuses,
+        rawCount: 0,
+        totalCount: 0,
+        message: "No publications found across the selected sources.",
+        results: [],
+      });
     }
 
-    // Format the filtered publications for the response
-    const formattedPublications = filteredPublications.map((pub) => ({
-      title: pub?.info?.title || "No Title Available",
-      authors: pub?.info?.authors?.author || "No Authors Available",
-      year: pub?.info?.year || "No Year Available",
-      venue: pub?.info?.venue || "No Venue Information",
-      type: pub?.info?.type || "No Type Specified",
-      doi: pub?.info?.doi || "No DOI Available",
-      ee: pub?.info?.ee || "No External Link Available",
-    }));
-
-    // Return filtered and formatted publications
-    return res.status(200).json({ results: formattedPublications });
+    return res.status(200).json({
+      provider: data.provider,
+      sources: data.sources,
+      sourceStatuses: data.sourceStatuses,
+      rawCount: data.rawCount,
+      totalCount: data.totalCount,
+      results: data.results,
+    });
   } catch (error) {
-    // Handle errors
     console.error("Error fetching publications:", error.message);
-    return res.status(500).json({
+    return res.status(502).json({
       error: "An error occurred while fetching publications. Please try again.",
     });
   }
-};
-
-// Export the function properly
-export default fetchPublicationsByPid;
+}
